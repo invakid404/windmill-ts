@@ -170,6 +170,25 @@ test("generated client contains the expected surface and values", async () => {
   assert.equal(output.includes("f/cache/"), false);
 });
 
+test("both providers emit the same resourceTypePerPath map", async () => {
+  const map = [
+    "export const resourceTypePerPath = Object.freeze({",
+    '"f/demo/file": "file",',
+    '"f/demo/redis": "redis",',
+    "} as const);",
+  ].join("\n");
+
+  const fromApi = await generateToString(fakeApiSource);
+  const fromLocal = await generateToString(
+    await createLocalSource({ folder: FIXTURE, hubMode: "offline" }),
+  );
+
+  for (const output of [fromApi, fromLocal]) {
+    assert.ok(output.includes(map), output);
+    assert.equal(output.split("export const resourceTypePerPath").length, 2);
+  }
+});
+
 const runTsc = (args, cwd) =>
   spawnSync(
     process.execPath,

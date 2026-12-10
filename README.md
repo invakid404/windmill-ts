@@ -311,11 +311,27 @@ const resource = await getResource("my/resource/path");
 `runScriptAsync` / `runFlowAsync` return the started job's id, and throw when
 Windmill refuses to start the job (a non-2xx response), with its status and body.
 
+### Resource paths
+
+The client exports `resourceTypePerPath`, a plain, frozen map from every
+resource path it knows to the name of the path's resource type, sorted by path.
+The resources it knows are those whose resource type has a schema: the paths
+`getResource` takes without a resource type. The `ResourcePath` and
+`ResourceTypeName` types are derived from it, as are `getResourcePathsForType`
+and `isResourcePathOfType`.
+
+```typescript
+import { resourceTypePerPath, type ResourcePath } from "./generated-client";
+
+const isKnownResourcePath = (path: string): path is ResourcePath =>
+  Object.hasOwn(resourceTypePerPath, path);
+```
+
 ### Runtime core
 
 With `resources.runtime` set, the generator writes a second file next to the
 client: the runtime core. It holds the resource resolver hook, the embedded
-resources and their schemas, the resource paths per resource type, and job
+resources and their schemas, the resource paths and their types, and job
 starting, but none of the generated script, flow or resource registry. The
 client imports and re-exports it, so both share one resolver.
 
@@ -324,7 +340,7 @@ that a change to the registry (a new script, say) doesn't change it, or the
 bundles built from it. The core exports:
 
 - `getResource` / `getDefaultResource`, for the embedded resources only;
-- `getResourcePathsForType` / `isResourcePathOfType`;
+- `resourceTypePerPath`, `getResourcePathsForType` and `isResourcePathOfType`;
 - `runScriptAsync` / `runFlowAsync`, which send `args` as given, without the
   client's schema validation;
 - the resolver hook API (`setResourceResolver`, `resolvedResource`, ...).

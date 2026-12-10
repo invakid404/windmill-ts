@@ -11,6 +11,14 @@ import camelCase from "@stdlib/string-camelcase";
 
 const resourceToTypeMap = "resourceToType";
 const resourceTypesTypeName = "ResourceTypes";
+// The exported, plain map from every resource path to its resource type's
+// name. Named after `defaultPerResourceType`, its counterpart per path. The
+// path and type name types, and the private tables, derive from it.
+const resourceTypePerPathName = "resourceTypePerPath";
+// The schema of each resource type, by name: with `resourceTypePerPath`, what
+// `resourceToType` is built from
+const schemaPerResourceTypeName = "schemaPerResourceType";
+const pathsPerResourceTypeTypeName = "_PathsPerResourceType";
 
 const resourceTransformerName = "_resourcesTransformer";
 const defaultResourceTransformerName = "_DefaultResourceTransformer";
@@ -521,16 +529,74 @@ const writeEmbeddedResources = async ({
   await write(`} as const;`);
 };
 
-const writePathsPerResourceType = async () => {
-  const { write, workspaceResources } = getContext()!;
+/**
+ * Every resource path the generated code knows, with its resource type's name,
+ * in path order: the resources whose type has a schema. These are the paths
+ * `ResourcePath` holds and `getResource` accepts.
+ */
+const knownResourcePaths = () => {
+  const { pathToResourceType, resourcesByType } = getContext()!.workspaceResources;
 
-  await write(`const pathsPerResourceType = lazyObject(() => ({`);
-  for (const [resourceTypeName, paths] of workspaceResources.resourcesByType) {
+  // NOTE: `pathToResourceType` is sorted by path already
+  return [...pathToResourceType].filter(([, resourceType]) =>
+    resourcesByType.has(resourceType),
+  );
+};
+
+/** Writes the exported `resourceTypePerPath` map: a plain, frozen literal. */
+const writeResourceTypePerPath = async () => {
+  const { write } = getContext()!;
+
+  await write(`export const ${resourceTypePerPathName} = Object.freeze({`);
+  for (const [resourcePath, resourceType] of knownResourcePaths()) {
+    await write(`${JSON.stringify(resourcePath)}: ${JSON.stringify(resourceType)},`);
+  }
+  await write(`} as const);`);
+};
+
+/**
+ * Writes `pathsPerResourceType`, which `getResourcePathsForType` and
+ * `isResourcePathOfType` read: built from `resourceTypePerPath` on first use.
+ * Its type is spelled out, as a type can't recover the order of the paths from
+ * the map, and `getResourcePathsForType` returns them as tuples.
+ */
+const writePathsPerResourceType = async () => {
+  const { write } = getContext()!;
+
+  const pathsPerType = new Map<string, string[]>();
+  for (const [resourcePath, resourceType] of knownResourcePaths()) {
+    pathsPerType.set(resourceType, [
+      ...(pathsPerType.get(resourceType) ?? []),
+      resourcePath,
+    ]);
+  }
+
+  await write(`type ${pathsPerResourceTypeTypeName} = {`);
+  for (const [resourceType, paths] of [...pathsPerType].sort(([a], [b]) =>
+    compareStrings(a, b),
+  )) {
     await write(
-      `${JSON.stringify(resourceTypeName)}: ${JSON.stringify(paths)} as const,`,
+      `readonly ${JSON.stringify(resourceType)}: readonly ${JSON.stringify(paths)},`,
     );
   }
-  await write(`} as const));`);
+  await write(`};`);
+
+  await write(dedent`
+    const pathsPerResourceType = lazyObject((): ${pathsPerResourceTypeTypeName} => {
+      const pathsPerType: Record<string, string[]> = {};
+      for (const path of Object.keys(${resourceTypePerPathName})) {
+        const resourceType = (${resourceTypePerPathName} as Record<string, string>)[path]!;
+        (pathsPerType[resourceType] ??= []).push(path);
+      }
+      return pathsPerType as unknown as ${pathsPerResourceTypeTypeName};
+    });
+  `);
+};
+
+/** Writes the map and the paths per type, for the path helpers. */
+const writeResourcePaths = async () => {
+  await writeResourceTypePerPath();
+  await writePathsPerResourceType();
 };
 
 const writeResourceTypeSchema = async (resourceTypeName: string) => {
@@ -606,7 +672,7 @@ export const writeResourceRuntime = async (observer: Observer) => {
   await write(`type ResourceTypeName = string;`);
   await write(getRuntimeCode(options));
   await writeEmbeddedResources(embedded);
-  await writePathsPerResourceType();
+  await writeResourcePaths();
 
   observer.next("Generating schemas...");
   for (const resourceTypeName of runtimeResourceTypes()) {
@@ -631,8 +697,13 @@ export const generateResources = async (observer: Observer) => {
       getPreamble({ embed: embedOptions(embedded), hasConfiguredResourceResolver }),
     );
     await writeEmbeddedResources(embedded);
-    await writePathsPerResourceType();
+    await writeResourcePaths();
   } else {
+    // NOTE: the runtime core holds the map, for its path helpers; the client
+    //       imports it from there, and re-exports it
+    const specifier = JSON.stringify(runtimeImport);
+    await write(`import { ${resourceTypePerPathName} } from ${specifier};`);
+    await write(`export { ${resourceTypePerPathName} };`);
     await write(
       [resourcePathTypesCode, getResourceCode(true), listResourcesCode].join("\n\n"),
     );
@@ -662,25 +733,36 @@ export const generateResources = async (observer: Observer) => {
     }
   }
 
-  await write(`const ${resourceToTypeMap} = lazyObject(() => ({`);
-  for (const [resourceTypeName, paths] of resourcesByType) {
-    const typeSchemaName = resourceTypeSchemaName(resourceTypeName);
-    for (const path of paths) {
-      await write(`${JSON.stringify(path)}: ${typeSchemaName},`);
-    }
-  }
-  await write(`} as const));`);
-
-  await write(`export type ${resourceTypesTypeName} = {`);
-
-  const resourceTypeNames = [...resourcesByType.keys()].toSorted();
-  for (const resourceTypeName of resourceTypeNames) {
-    const typeSchemaName = resourceTypeSchemaName(resourceTypeName);
+  // NOTE: holds the (lazy) schemas, without evaluating them
+  await write(`const ${schemaPerResourceTypeName} = {`);
+  for (const resourceTypeName of resourcesByType.keys()) {
     await write(
-      `${JSON.stringify(resourceTypeName)}: z.infer<(typeof ${typeSchemaName})["schema"]>,`,
+      `${JSON.stringify(resourceTypeName)}: ${resourceTypeSchemaName(resourceTypeName)},`,
     );
   }
-  await write("}");
+  await write(`} as const;`);
+
+  // NOTE: `ResourcePath` is `resourceToType`'s keys, and `ResourceTypeName`
+  //       `ResourceTypes`'s: both are derived from `resourceTypePerPath`
+  const map = `typeof ${resourceTypePerPathName}`;
+  await write(dedent`
+    const ${resourceToTypeMap} = lazyObject((): {
+      readonly [Path in keyof ${map}]: (typeof ${schemaPerResourceTypeName})[(${map})[Path]];
+    } => {
+      const schemaPerPath: Record<string, unknown> = {};
+      for (const path of Object.keys(${resourceTypePerPathName})) {
+        const resourceType = (${resourceTypePerPathName} as Record<string, string>)[path]!;
+        schemaPerPath[path] = (${schemaPerResourceTypeName} as Record<string, unknown>)[resourceType];
+      }
+      return schemaPerPath as any;
+    });
+
+    export type ${resourceTypesTypeName} = {
+      [Type in (${map})[keyof ${map}]]: z.infer<(typeof ${schemaPerResourceTypeName})[Type]["schema"]>;
+    };
+  `);
+
+  const resourceTypeNames = [...resourcesByType.keys()].toSorted();
 
   await write(`export const ${defaultPerResourceTypeMap} = {`);
   for (const [
