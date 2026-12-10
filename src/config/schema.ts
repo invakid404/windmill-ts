@@ -48,6 +48,9 @@ const ResourceOptionsSchema = z
     // Optional path, relative to the output, of a second generated file holding
     // the registry-free runtime core (resource resolution and job starts)
     runtime: z.string().min(1).optional(),
+    // Optional path, relative to the output, of a third generated file holding
+    // only `resourceTypePerPath`, with no imports at all
+    pathsModule: z.string().min(1).optional(),
   })
   .prefault({});
 

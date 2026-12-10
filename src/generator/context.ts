@@ -25,6 +25,9 @@ export type SharedContext = {
   // Import specifier of the runtime core when it is generated as its own file
   // (`resources.runtime`); null when everything goes into one file
   runtimeImport: string | null;
+  // Absolute path of the module holding `resourceTypePerPath` when it is
+  // generated as its own file (`resources.pathsModule`); null otherwise
+  pathsModuleFile: string | null;
 };
 
 type GenerateContext = SharedContext & {
@@ -51,8 +54,20 @@ export const run = async <T,>(
       }),
     );
 
+  // NOTE: a stream that fails to finish (`_final`, or a flush to disk) both
+  //       passes the error to the callback and emits it: the listener keeps
+  //       the event from going unhandled, and either rejects
   const end = (stream: Writable) =>
-    new Promise<void>((resolve) => stream.end(() => resolve()));
+    new Promise<void>((resolve, reject) => {
+      stream.once("error", reject);
+      stream.end((err?: Error | null) => {
+        if (err != null) {
+          return void reject(err);
+        }
+
+        resolve();
+      });
+    });
 
   const deferredWrites: string[] = [];
 

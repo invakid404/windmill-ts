@@ -13,8 +13,14 @@ import { fixupZodSchema } from "../utils/fixupZodSchema.js";
 import { compareStrings } from "../source/resources.js";
 
 export const runWithBuffer = async <T,>(cb: () => T) => {
-  const { outputDir, resourceTypes, workspaceResources, source, runtimeImport } =
-    getContext()!;
+  const {
+    outputDir,
+    resourceTypes,
+    workspaceResources,
+    source,
+    runtimeImport,
+    pathsModuleFile,
+  } = getContext()!;
 
   const buffer = new PassThrough({
     // The default limit appears to cause writes to start failing when too
@@ -23,7 +29,14 @@ export const runWithBuffer = async <T,>(cb: () => T) => {
   });
   const result = await run(
     buffer,
-    { outputDir, resourceTypes, workspaceResources, source, runtimeImport },
+    {
+      outputDir,
+      resourceTypes,
+      workspaceResources,
+      source,
+      runtimeImport,
+      pathsModuleFile,
+    },
     cb,
   );
 

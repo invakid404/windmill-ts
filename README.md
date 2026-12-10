@@ -217,6 +217,11 @@ resources:
   # with this exact path, so give it the extension your imports use.
   runtime: "./client_runtime.ts"
 
+  # Optional: also generate `resourceTypePerPath` as its own module, with no
+  # imports, at this path relative to the output (see "Paths module" below).
+  # Like `runtime`, it is imported with this exact path.
+  pathsModule: "./client_paths.ts"
+
 # Script generation configuration
 scripts:
   # Whether to generate script-related code (default: true)
@@ -311,11 +316,35 @@ const resource = await getResource("my/resource/path");
 `runScriptAsync` / `runFlowAsync` return the started job's id, and throw when
 Windmill refuses to start the job (a non-2xx response), with its status and body.
 
+### Resource paths
+
+The client exports `resourceTypePerPath`, a plain, frozen map from every
+resource path it knows to the name of the path's resource type, written sorted
+by path. (Iterating it lists integer-like paths such as `2` and `10` first, in
+numeric order, as for any object: sort `Object.keys(resourceTypePerPath)` when
+the order matters. `getResourcePathsForType` returns paths sorted.)
+The resources it knows are those whose resource type has a schema: the paths
+`getResource` takes without a resource type. The `ResourcePath` and
+`ResourceTypeName` types are derived from it, as are `getResourcePathsForType`
+and `isResourcePathOfType`.
+
+The generated lookups check own properties only, so a name `Object.prototype`
+has, such as `constructor` or `__proto__`, is no resource path or type:
+`getResource` rejects it as unknown before it consults a resolver or Windmill.
+Check membership in the map the same way, with `Object.hasOwn`, not `in`:
+
+```typescript
+import { resourceTypePerPath, type ResourcePath } from "./generated-client";
+
+const isKnownResourcePath = (path: string): path is ResourcePath =>
+  Object.hasOwn(resourceTypePerPath, path);
+```
+
 ### Runtime core
 
 With `resources.runtime` set, the generator writes a second file next to the
 client: the runtime core. It holds the resource resolver hook, the embedded
-resources and their schemas, the resource paths per resource type, and job
+resources and their schemas, the resource paths and their types, and job
 starting, but none of the generated script, flow or resource registry. The
 client imports and re-exports it, so both share one resolver.
 
@@ -324,12 +353,33 @@ that a change to the registry (a new script, say) doesn't change it, or the
 bundles built from it. The core exports:
 
 - `getResource` / `getDefaultResource`, for the embedded resources only;
-- `getResourcePathsForType` / `isResourcePathOfType`;
+- `resourceTypePerPath`, `getResourcePathsForType` and `isResourcePathOfType`;
 - `runScriptAsync` / `runFlowAsync`, which send `args` as given, without the
   client's schema validation;
 - the resolver hook API (`setResourceResolver`, `resolvedResource`, ...).
 
 Generating to stdout is not possible with a runtime core.
+
+### Paths module
+
+With `resources.pathsModule` set, `resourceTypePerPath` goes to a module of its
+own, with the `ResourcePath` and `ResourceTypeName` types derived from it, and
+nothing else: no imports at all, so not zod, windmill-client, the configured
+transformer or resolver, or the registry. The client (and the runtime core, if
+any) imports and re-exports it, so what the client exports doesn't change.
+
+A module that the client or the runtime core imports, such as a transformer,
+can import the paths module without an import cycle, to tell known resource
+paths from others:
+
+```typescript
+import { resourceTypePerPath, type ResourcePath } from "./client_paths.ts";
+
+const isKnownResourcePath = (path: string): path is ResourcePath =>
+  Object.hasOwn(resourceTypePerPath, path);
+```
+
+Generating to stdout is not possible with a paths module.
 
 ### Resource Resolver Hook
 

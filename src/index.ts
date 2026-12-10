@@ -137,6 +137,22 @@ program
     if (runtimeOutputPath === outputPath) {
       throw new Error("resources.runtime can't be the client's own output");
     }
+    const pathsModulePath = config.resources.pathsModule;
+    if (pathsModulePath != null && isStdout) {
+      throw new Error(
+        "resources.pathsModule generates a separate file, so the output can't be stdout",
+      );
+    }
+    const pathsOutputPath =
+      pathsModulePath == null
+        ? undefined
+        : path.resolve(outputDir, pathsModulePath);
+    if (pathsOutputPath === outputPath) {
+      throw new Error("resources.pathsModule can't be the client's own output");
+    }
+    if (pathsOutputPath != null && pathsOutputPath === runtimeOutputPath) {
+      throw new Error("resources.pathsModule can't be the runtime core's output");
+    }
 
     const stream = isStdout ? process.stdout : fs.createWriteStream(output);
 
@@ -147,6 +163,10 @@ program
         runtimeOutputPath == null
           ? undefined
           : fs.createWriteStream(runtimeOutputPath),
+      pathsOutput:
+        pathsOutputPath == null
+          ? undefined
+          : fs.createWriteStream(pathsOutputPath),
     });
   });
 
