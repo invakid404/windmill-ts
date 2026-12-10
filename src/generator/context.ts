@@ -25,6 +25,9 @@ export type SharedContext = {
   // Import specifier of the runtime core when it is generated as its own file
   // (`resources.runtime`); null when everything goes into one file
   runtimeImport: string | null;
+  // Absolute path of the module holding `resourceTypePerPath` when it is
+  // generated as its own file (`resources.pathsModule`); null otherwise
+  pathsModuleFile: string | null;
 };
 
 type GenerateContext = SharedContext & {

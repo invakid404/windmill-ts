@@ -6,7 +6,7 @@ import type { GenerationSource, ResourceTypes } from "../source/types.js";
 import { collectWorkspaceResources } from "../source/resources.js";
 import { remoteSource } from "../source/remote.js";
 import { generateScripts } from "./scripts.js";
-import { generateResources } from "./resources.js";
+import { generateResourcePathsModule, generateResources } from "./resources.js";
 import { generateFlows } from "./flows.js";
 import { generateRuntime } from "./runtime.js";
 import { relativeImportPath } from "./resources.js";
@@ -23,6 +23,8 @@ export type GenerateOptions = {
   source?: GenerationSource;
   /** Where the runtime core goes; required when \`resources.runtime\` is set. */
   runtimeOutput?: Writable;
+  /** Where the paths module goes; required when \`resources.pathsModule\` is set. */
+  pathsOutput?: Writable;
 };
 
 type Task = {
@@ -54,6 +56,7 @@ export const generate = async (
     spinners = false,
     source = remoteSource,
     runtimeOutput,
+    pathsOutput,
   } = options ?? {};
 
   const config = await getConfig();
@@ -61,6 +64,12 @@ export const generate = async (
   if (runtimePath != null && runtimeOutput == null) {
     throw new Error(
       "resources.runtime is set, but there is no output for the runtime core",
+    );
+  }
+  const pathsModulePath = config.resources.pathsModule;
+  if (pathsModulePath != null && pathsOutput == null) {
+    throw new Error(
+      "resources.pathsModule is set, but there is no output for the paths module",
     );
   }
 
@@ -88,7 +97,21 @@ export const generate = async (
     workspaceResources,
     source,
     runtimeImport: null,
+    pathsModuleFile: null,
   };
+
+  // NOTE: resolved like the runtime core: relative to the output
+  if (pathsModulePath != null) {
+    const pathsModuleFile = path.resolve(outputDir, pathsModulePath);
+
+    await run(
+      pathsOutput!,
+      { ...shared, outputDir: path.dirname(pathsModuleFile) },
+      generateResourcePathsModule,
+    );
+
+    shared.pathsModuleFile = pathsModuleFile;
+  }
 
   if (runtimePath != null) {
     const runtimeFile = path.resolve(outputDir, runtimePath);

@@ -32,6 +32,7 @@ process.on("exit", () => {
 });
 
 const { generate } = await import("../dist/src/generator/index.js");
+const { relativeImportPath } = await import("../dist/src/generator/resources.js");
 
 const EXPECTED_MAP = {
   "f/a/redis": "redis",
@@ -48,17 +49,51 @@ const MAP_SOURCE = [
 
 const DEFAULTS = ["  defaults:", "    redis: f/demo/redis"];
 
-// Each way to lay the generated client out, with the files it generates
+// Each way to lay the generated client out: the files it generates, and the
+// one declaring the map
 const MODES = {
   single: {
     config: ["resources:", ...DEFAULTS],
     files: ["client.ts"],
+    mapHolder: "client.ts",
   },
   runtime: {
     config: ["resources:", "  runtime: runtime.ts", ...DEFAULTS],
     files: ["client.ts", "runtime.ts"],
+    mapHolder: "runtime.ts",
+  },
+  pathsModule: {
+    config: ["resources:", "  pathsModule: client_paths.ts", ...DEFAULTS],
+    files: ["client.ts", "client_paths.ts"],
+    mapHolder: "client_paths.ts",
+  },
+  "runtime and pathsModule": {
+    config: [
+      "resources:",
+      "  runtime: runtime.ts",
+      "  pathsModule: paths/resource_paths.ts",
+      ...DEFAULTS,
+    ],
+    files: ["client.ts", "runtime.ts", "paths/resource_paths.ts"],
+    mapHolder: "paths/resource_paths.ts",
   },
 };
+
+// What a module that may not import the client uses from the paths module
+const LEAF_CONSUMER = (from) => `
+  import { resourceTypePerPath, type ResourcePath, type ResourceTypeName } from "${from}";
+  import type * as client from "./client.ts";
+
+  type Equal<A, B> =
+    (<T>() => T extends A ? 1 : 2) extends <T>() => T extends B ? 1 : 2 ? true : false;
+  const expectType = <T extends true>(): T | undefined => undefined;
+
+  expectType<Equal<ResourcePath, client.ResourcePath>>();
+  expectType<Equal<ResourceTypeName, client.ResourceTypeName>>();
+
+  export const isKnownResourcePath = (path: string): path is ResourcePath =>
+    Object.prototype.hasOwnProperty.call(resourceTypePerPath, path);
+`;
 
 const tsc = (args) =>
   spawnSync(
@@ -99,6 +134,9 @@ const withRepoTempDir = async (fn) => {
 // generated sources by file name
 const generateClient = async (dir, mode) => {
   await writeFile(join(dir, "windmill-ts.yaml"), [...MODES[mode].config, ""].join("\n"));
+  // NOTE: like the client's and the runtime core's, the paths module's
+  //       directory has to exist
+  await mkdir(join(dir, MODES[mode].mapHolder, ".."), { recursive: true });
   const generated = spawnSync(
     process.execPath,
     [CLI, "--from-folder", FIXTURE, "--offline", "client.ts"],
@@ -178,14 +216,22 @@ const CONSUMER = `
 for (const mode of Object.keys(MODES)) {
   test(`${mode}: the client exports the map, and existing consumers still compile`, async () => {
     await withRepoTempDir(async (dir) => {
+      const { files, mapHolder } = MODES[mode];
       const sources = await generateClient(dir, mode);
+      const consumers = ["consumer.ts"];
       await writeFile(join(dir, "consumer.ts"), CONSUMER);
+      if (mapHolder !== "client.ts" && mapHolder !== "runtime.ts") {
+        consumers.push("leaf-consumer.ts");
+        await writeFile(join(dir, "leaf-consumer.ts"), LEAF_CONSUMER(`./${mapHolder}`));
+      }
 
-      const files = [...MODES[mode].files, "consumer.ts"].map((file) => join(dir, file));
-      const compiled = tsc(["--outDir", join(dir, "out"), ...files]);
+      const compiled = tsc([
+        "--outDir",
+        join(dir, "out"),
+        ...[...files, ...consumers].map((file) => join(dir, file)),
+      ]);
       assert.equal(compiled.status, 0, compiled.stdout + compiled.stderr);
 
-      const mapHolder = mode === "single" ? "client.ts" : "runtime.ts";
       assert.ok(sources[mapHolder].includes(MAP_SOURCE), sources[mapHolder]);
       for (const [file, source] of Object.entries(sources)) {
         assert.equal(
@@ -200,9 +246,18 @@ for (const mode of Object.keys(MODES)) {
       assert.deepEqual({ ...client.resourceTypePerPath }, EXPECTED_MAP);
       assert.deepEqual(Object.keys(client.resourceTypePerPath), Object.keys(EXPECTED_MAP));
       assert.ok(Object.isFrozen(client.resourceTypePerPath));
-      if (mode !== "single") {
-        const holder = await import(pathToFileURL(join(out, "runtime.js")).href);
-        assert.equal(client.resourceTypePerPath, holder.resourceTypePerPath);
+      // Every other file imports the map from its holder, and re-exports it
+      const holder = await import(pathToFileURL(join(out, mapHolder.replace(/\.ts$/, ".js"))).href);
+      for (const file of files.filter((file) => file !== mapHolder)) {
+        const specifier = relativeImportPath(join(dir, file, ".."), join(dir, mapHolder));
+        assert.ok(
+          sources[file].includes(
+            `import { resourceTypePerPath } from "${specifier}";\nexport { resourceTypePerPath };\n`,
+          ),
+          sources[file],
+        );
+        const module = await import(pathToFileURL(join(out, file.replace(/\.ts$/, ".js"))).href);
+        assert.equal(module.resourceTypePerPath, holder.resourceTypePerPath);
       }
 
       // The helpers built over the map behave as before
@@ -235,6 +290,59 @@ for (const mode of Object.keys(MODES)) {
     });
   });
 }
+
+test("the paths module has no imports, and compiles on its own", async () => {
+  await withRepoTempDir(async (dir) => {
+    for (const mode of ["pathsModule", "runtime and pathsModule"]) {
+      const { mapHolder } = MODES[mode];
+      await mkdir(join(dir, mode));
+      const leaf = (await generateClient(join(dir, mode), mode))[mapHolder];
+
+      assert.equal(/\bimport\b|\brequire\s*\(|\bfrom\s*["']/.test(leaf), false, leaf);
+      assert.equal(
+        leaf,
+        [
+          "// This file is auto-generated by windmill-ts, do not modify it manually",
+          MAP_SOURCE,
+          "export type ResourcePath = keyof typeof resourceTypePerPath;",
+          "export type ResourceTypeName = (typeof resourceTypePerPath)[ResourcePath];",
+          "",
+        ].join("\n"),
+      );
+
+      const compiled = tsc(["--noEmit", "--types", "", join(dir, mode, mapHolder)]);
+      assert.equal(compiled.status, 0, compiled.stdout + compiled.stderr);
+    }
+  });
+});
+
+test("the paths module needs a file output of its own", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "wmts-paths-cli-"));
+  const cli = (config, output) => {
+    writeFileSync(join(dir, "windmill-ts.yaml"), ["resources:", ...config, ""].join("\n"));
+    return spawnSync(process.execPath, [CLI, "--from-folder", FIXTURE, "--offline", output], {
+      cwd: dir,
+      encoding: "utf8",
+    });
+  };
+
+  try {
+    const toStdout = cli(["  pathsModule: client_paths.ts"], "-");
+    assert.notEqual(toStdout.status, 0);
+    assert.match(toStdout.stderr, /resources\.pathsModule .*can't be stdout/);
+    assert.equal(toStdout.stdout, "");
+
+    const toClient = cli(["  pathsModule: ./client.ts"], "client.ts");
+    assert.notEqual(toClient.status, 0);
+    assert.match(toClient.stderr, /resources\.pathsModule can't be the client's own output/);
+
+    const toRuntime = cli(["  runtime: runtime.ts", "  pathsModule: ./runtime.ts"], "client.ts");
+    assert.notEqual(toRuntime.status, 0);
+    assert.match(toRuntime.stderr, /resources\.pathsModule can't be the runtime core's output/);
+  } finally {
+    await rm(dir, { force: true, recursive: true });
+  }
+});
 
 const collect = (stream) => {
   let text = "";
