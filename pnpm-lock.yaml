@@ -5,7 +5,7 @@ settings:
   excludeLinksFromLockfile: false
 
 overrides:
-  '@ts-morph/common@0.29.0>minimatch': 11.0.7
+  '@ts-morph/common@0.29.0>minimatch': 11.0.10
   picomatch@<4.0.4: 4.0.7
 
 importers:
@@ -37,8 +37,8 @@ importers:
         specifier: 8.0.0
         version: 8.0.0
       minimatch:
-        specifier: 11.0.7
-        version: 11.0.7
+        specifier: 11.0.10
+        version: 11.0.10
       p-queue:
         specifier: 9.3.3
         version: 9.3.3
@@ -398,8 +398,8 @@ packages:
     resolution: {integrity: sha512-VP79XUPxV2CigYP3jWwAUFSku2aKqBH7uTAapFWCBqutsbmDo96KY5o8uh6U+/YSIn5OxJnXp73beVkpqMIGhA==}
     engines: {node: '>=18'}
 
-  minimatch@11.0.7:
-    resolution: {integrity: sha512-Tnk+M9mPjqKDZlUd77eMSjPjhnlBIa1mABOwetMryIshUwi1YmOBdGFfQnHgn4Z8A66eLT8ENzJrxwYmKfqrZg==}
+  minimatch@11.0.10:
+    resolution: {integrity: sha512-L3/cjhQ5E6lft0VCp/2mO3Ic74RnutKy3rz7iGwp/6w1hKcO262g2rbfacFyw6eBig5OdI0nu5PpuA0/WQs9Tw==}
     engines: {node: 20 || >=22}
 
   onetime@7.0.0:
@@ -574,7 +574,7 @@ snapshots:
 
   '@ts-morph/common@0.29.0':
     dependencies:
-      minimatch: 11.0.7
+      minimatch: 11.0.10
       path-browserify: 1.0.1
       tinyglobby: 0.2.15
 
@@ -699,7 +699,7 @@ snapshots:
 
   mimic-function@5.0.1: {}
 
-  minimatch@11.0.7:
+  minimatch@11.0.10:
     dependencies:
       '@isaacs/nonrecursive-glob-match': 1.1.0
       brace-expansion: 5.0.12
