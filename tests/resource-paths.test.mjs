@@ -138,14 +138,14 @@ const withRepoTempDir = async (fn) => {
 // Generates the client in `mode` from the fixture into `dir` (under the
 // repository, so that it resolves zod and windmill-client), and returns the
 // generated sources by file name
-const generateClient = async (dir, mode) => {
+const generateClient = async (dir, mode, fixture = FIXTURE) => {
   await writeFile(join(dir, "windmill-ts.yaml"), [...MODES[mode].config, ""].join("\n"));
   // NOTE: like the client's and the runtime core's, the paths module's
   //       directory has to exist
   await mkdir(join(dir, MODES[mode].mapHolder, ".."), { recursive: true });
   const generated = spawnSync(
     process.execPath,
-    [CLI, "--from-folder", FIXTURE, "--offline", "client.ts"],
+    [CLI, "--from-folder", fixture, "--offline", "client.ts"],
     { cwd: dir, encoding: "utf8" },
   );
   assert.equal(generated.status, 0, generated.stderr);
@@ -416,6 +416,44 @@ test("the paths module needs a file output of its own", async () => {
     assert.match(toRuntime.stderr, /resources\.pathsModule can't be the runtime core's output/);
   } finally {
     await rm(dir, { force: true, recursive: true });
+  }
+});
+
+test("integer-like paths keep the order the paths of a type are declared in", async () => {
+  // NOTE: an object lists integer-like keys first, in numeric order ("2"
+  //       before "10"), while the map is written, and the paths of a type are
+  //       typed, in string order ("10" before "2")
+  const fixture = mkdtempSync(join(tmpdir(), "wmts-paths-int-fixture-"));
+  try {
+    cpSync(join(import.meta.dirname, "fixtures", "local-workspace"), fixture, { recursive: true });
+    for (const path of ["10", "2"]) {
+      writeFileSync(
+        join(fixture, `${path}.resource.yaml`),
+        `description: ""\nresource_type: redis\nvalue:\n  host: h${path}\n`,
+      );
+    }
+    const expected = ["10", "2", "f/demo/redis"];
+
+    await withRepoTempDir(async (dir) => {
+      for (const mode of ["single", "runtime"]) {
+        await mkdir(join(dir, mode));
+        const sources = await generateClient(join(dir, mode), mode, fixture);
+        const holder = sources[MODES[mode].mapHolder];
+        assert.ok(holder.includes(`readonly "redis": readonly ${JSON.stringify(expected)},`), holder);
+        assert.ok(holder.includes('"10": "redis",\n"2": "redis",\n'), holder);
+
+        const files = MODES[mode].files.map((file) => join(dir, mode, file));
+        const compiled = tsc(["--outDir", join(dir, mode, "out"), ...files]);
+        assert.equal(compiled.status, 0, compiled.stdout + compiled.stderr);
+
+        const client = await import(pathToFileURL(join(dir, mode, "out", "client.js")).href);
+        assert.deepEqual(Object.keys(client.resourceTypePerPath).slice(0, 2), ["2", "10"]);
+        assert.deepEqual(client.getResourcePathsForType("redis"), expected);
+        assert.equal(client.isResourcePathOfType("10", "redis"), true);
+      }
+    });
+  } finally {
+    rmSync(fixture, { force: true, recursive: true });
   }
 });
 

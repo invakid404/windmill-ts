@@ -559,8 +559,8 @@ const writeResourceTypePerPath = async () => {
 
 /**
  * Writes `pathsPerResourceType()`, which `getResourcePathsForType` reads: the
- * paths of each type, built from `resourceTypePerPath` on first use, in an
- * object with no prototype. Its type is spelled out, as a type can't recover
+ * paths of each type, built from `resourceTypePerPath` on first use, in path
+ * order, in an object with no prototype. Its type is spelled out, as a type can't recover
  * the order of the paths from the map, and `getResourcePathsForType` returns
  * them as tuples.
  */
@@ -569,10 +569,12 @@ const writePathsPerResourceType = async () => {
 
   const pathsPerType = new Map<string, string[]>();
   for (const [resourcePath, resourceType] of knownResourcePaths()) {
-    pathsPerType.set(resourceType, [
-      ...(pathsPerType.get(resourceType) ?? []),
-      resourcePath,
-    ]);
+    const paths = pathsPerType.get(resourceType);
+    if (paths == null) {
+      pathsPerType.set(resourceType, [resourcePath]);
+    } else {
+      paths.push(resourcePath);
+    }
   }
 
   await write(`type ${pathsPerResourceTypeTypeName} = {`);
@@ -591,7 +593,10 @@ const writePathsPerResourceType = async () => {
     const pathsPerResourceType = (): ${pathsPerResourceTypeTypeName} => {
       if (_pathsPerResourceType == null) {
         const pathsPerType: Record<string, string[]> = Object.create(null);
-        for (const path of Object.keys(${resourceTypePerPathName})) {
+        // NOTE: sorted again, as an object lists integer-like keys ("2",
+        //       "10") first, in numeric order: \`.sort()\` restores the
+        //       literal's order, the one \`${pathsPerResourceTypeTypeName}\` spells out
+        for (const path of Object.keys(${resourceTypePerPathName}).sort()) {
           const resourceType = (${resourceTypePerPathName} as Record<string, string>)[path]!;
           (pathsPerType[resourceType] ??= []).push(path);
         }

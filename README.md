@@ -319,7 +319,10 @@ Windmill refuses to start the job (a non-2xx response), with its status and body
 ### Resource paths
 
 The client exports `resourceTypePerPath`, a plain, frozen map from every
-resource path it knows to the name of the path's resource type, sorted by path.
+resource path it knows to the name of the path's resource type, written sorted
+by path. (Iterating it lists integer-like paths such as `2` and `10` first, in
+numeric order, as for any object: sort `Object.keys(resourceTypePerPath)` when
+the order matters. `getResourcePathsForType` returns paths sorted.)
 The resources it knows are those whose resource type has a schema: the paths
 `getResource` takes without a resource type. The `ResourcePath` and
 `ResourceTypeName` types are derived from it, as are `getResourcePathsForType`

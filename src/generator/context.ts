@@ -54,8 +54,20 @@ export const run = async <T,>(
       }),
     );
 
+  // NOTE: a stream that fails to finish (`_final`, or a flush to disk) both
+  //       passes the error to the callback and emits it: the listener keeps
+  //       the event from going unhandled, and either rejects
   const end = (stream: Writable) =>
-    new Promise<void>((resolve) => stream.end(() => resolve()));
+    new Promise<void>((resolve, reject) => {
+      stream.once("error", reject);
+      stream.end((err?: Error | null) => {
+        if (err != null) {
+          return void reject(err);
+        }
+
+        resolve();
+      });
+    });
 
   const deferredWrites: string[] = [];
 
