@@ -129,13 +129,21 @@ const generatedClientSource = ({
       schema: z.object({ host: z.string(), port: z.number() }),
     }));
 
-    const resourceToType = lazyObject(() => ({
-      "f/app/redis": redis_type,
-    } as const));
+    export const resourceTypePerPath = Object.freeze({
+      "f/app/redis": "redis",
+    } as const);
 
-    const pathsPerResourceType = lazyObject(() => ({
-      "redis": ["f/app/redis"] as const,
-    } as const));
+    type _PathsPerResourceType = {
+      readonly "redis": readonly ["f/app/redis"],
+    };
+
+    const pathsPerResourceType = (): _PathsPerResourceType => ({
+      "redis": ["f/app/redis"],
+    });
+
+    const schemaPerResourceType = {
+      "redis": redis_type,
+    } as const;
 
     export type ResourceTypes = {
       "redis": z.infer<(typeof redis_type)["schema"]>,
@@ -341,7 +349,7 @@ test("generated embedded helper keeps variable resolution before fallback", () =
     hasResourcesWithVars: true,
   });
 
-  assert.match(code, /path in _embeddedResources/);
+  assert.match(code, /Object\.prototype\.hasOwnProperty\.call\(_embeddedResources, path\)/);
   assert.match(code, /entry\.hasVars \? await _resolveVariables/);
   assert.match(code, /structuredClone\(entry\.value\)/);
 });

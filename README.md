@@ -325,6 +325,11 @@ The resources it knows are those whose resource type has a schema: the paths
 `ResourceTypeName` types are derived from it, as are `getResourcePathsForType`
 and `isResourcePathOfType`.
 
+The generated lookups check own properties only, so a name `Object.prototype`
+has, such as `constructor` or `__proto__`, is no resource path or type:
+`getResource` rejects it as unknown before it consults a resolver or Windmill.
+Check membership in the map the same way, with `Object.hasOwn`, not `in`:
+
 ```typescript
 import { resourceTypePerPath, type ResourcePath } from "./generated-client";
 

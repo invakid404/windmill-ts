@@ -47,7 +47,13 @@ const MAP_SOURCE = [
   "} as const);",
 ].join("\n");
 
-const DEFAULTS = ["  defaults:", "    redis: f/demo/redis"];
+// NOTE: with an embedded resource, the runtime core has a \`getResource\` of
+//       its own to test
+const DEFAULTS = ["  defaults:", "    redis: f/demo/redis", "  embed:", "    paths:", "      - f/demo/file"];
+
+// Keys \`Object.prototype\` has, which no lookup may mistake for a path or a
+// resource type
+const PROTOTYPE_KEYS = ["constructor", "__proto__", "toString", "hasOwnProperty"];
 
 // Each way to lay the generated client out: the files it generates, and the
 // one declaring the map
@@ -284,6 +290,75 @@ for (const mode of Object.keys(MODES)) {
       );
       try {
         assert.deepEqual(await client.getResource("f/demo/redis_b"), { host: "redis:f/demo/redis_b" });
+      } finally {
+        client.setResourceResolver(undefined);
+      }
+    });
+  });
+
+  test(`${mode}: a key of Object.prototype is no path or resource type, and reaches no resolver`, async () => {
+    await withRepoTempDir(async (dir) => {
+      await generateClient(dir, mode);
+      const files = MODES[mode].files.map((file) => join(dir, file));
+      const compiled = tsc(["--outDir", join(dir, "out"), ...files]);
+      assert.equal(compiled.status, 0, compiled.stdout + compiled.stderr);
+
+      const out = join(dir, "out");
+      const client = await import(pathToFileURL(join(out, "client.js")).href);
+      const runtime = MODES[mode].files.includes("runtime.ts")
+        ? await import(pathToFileURL(join(out, "runtime.js")).href)
+        : null;
+
+      // The resolver runs before an embedded value or \`wmill.getResource\`: as
+      // long as it isn't called, neither is the backend
+      const resolved = [];
+      client.setResourceResolver(({ path, hasEmbeddedResource }) => {
+        resolved.push({ path, hasEmbeddedResource });
+        return client.resolvedResource({ host: "resolved", content: "resolved" });
+      });
+      try {
+        for (const key of PROTOTYPE_KEYS) {
+          const unknown = new RegExp(`^Error: Unknown resource: "${key}"$`);
+          await assert.rejects(client.getResource(key), unknown);
+          await assert.rejects(client.getResource(key, "redis"), unknown);
+          await assert.rejects(client.getResource(key, { skipValidation: true }), unknown);
+          assert.throws(
+            () => client.getDefaultResource(key),
+            new RegExp(`^Error: No defaults found for resource type ${key}$`),
+          );
+          assert.throws(
+            () => client.getResourcePathsForType(key),
+            new RegExp(`^Error: Unknown resource type: "${key}"$`),
+          );
+          assert.equal(client.isResourcePathOfType(key, "redis"), false);
+          assert.equal(client.isResourcePathOfType("f/a/redis", key), false);
+
+          if (runtime != null) {
+            await assert.rejects(
+              runtime.getResource(key),
+              new RegExp(`^Error: Unknown embedded resource: "${key}"$`),
+            );
+            assert.throws(
+              () => runtime.getDefaultResource(key),
+              new RegExp(`^Error: No embedded default for resource type "${key}"$`),
+            );
+          }
+        }
+        assert.deepEqual(resolved, []);
+
+        // Known paths still reach the resolver, which still learns which are
+        // embedded
+        await client.getResource("f/demo/file");
+        await client.getResource("f/demo/redis");
+        if (runtime != null) {
+          await runtime.getResource("f/demo/file");
+          await assert.rejects(runtime.getResource("f/demo/redis"), /^Error: Unknown embedded resource: "f\/demo\/redis"$/);
+        }
+        assert.deepEqual(resolved, [
+          { path: "f/demo/file", hasEmbeddedResource: true },
+          { path: "f/demo/redis", hasEmbeddedResource: false },
+          ...(runtime == null ? [] : [{ path: "f/demo/file", hasEmbeddedResource: true }]),
+        ]);
       } finally {
         client.setResourceResolver(undefined);
       }

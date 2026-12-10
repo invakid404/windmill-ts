@@ -3,6 +3,7 @@ import { getContext } from "./context.js";
 import { writePreamble } from "./preamble.js";
 import {
   getResourceTypeDefault,
+  hasOwnCode,
   indent,
   resolveResourceBody,
   resourceTypeSchemaName,
@@ -128,11 +129,13 @@ export const generateRuntime = async (observer: Observer) => {
     type: workspaceResources.pathToResourceType.get(embedPath)!,
   }));
 
-  await write(`const _embeddedResourceTypes = lazyObject(() => ({`);
+  // NOTE: a plain object of the (lazy) schemas, so that `getResource` can
+  //       tell its own paths from `Object.prototype`'s properties
+  await write(`const _embeddedResourceTypes = {`);
   for (const { embedPath, type } of embeddedTypes) {
     await write(`${JSON.stringify(embedPath)}: ${resourceTypeSchemaName(type)},`);
   }
-  await write(`}));`);
+  await write(`} as const;`);
 
   await write(dedent`
     export type EmbeddedResourcePath = keyof typeof _embeddedResourceTypes;
@@ -149,11 +152,15 @@ export const generateRuntime = async (observer: Observer) => {
     };
 
     /** \`getResource\` for the embedded resources only. */
-    export const getResource = <Path extends EmbeddedResourcePath>(
+    export const getResource = async <Path extends EmbeddedResourcePath>(
       path: Path,
       options?: GetResourceOptions,
-    ): GetResourceReturnType<z.infer<(typeof _embeddedResourceTypes)[Path]["schema"]>> =>
-      _getResourceAs(path, _embeddedResourceTypes[path], undefined, options);
+    ): GetResourceReturnType<z.infer<(typeof _embeddedResourceTypes)[Path]["schema"]>> => {
+      if (!${hasOwnCode("_embeddedResourceTypes", "path")}) {
+        throw new Error(\`Unknown embedded resource: \${JSON.stringify(path)}\`);
+      }
+      return _getResourceAs(path, _embeddedResourceTypes[path], undefined, options);
+    };
   `);
 
   await write(`const _embeddedDefaultPerResourceType = {`);
@@ -167,8 +174,12 @@ export const generateRuntime = async (observer: Observer) => {
 
   await write(dedent`
     /** \`getDefaultResource\` for the resource types whose default resource is embedded. */
-    export const getDefaultResource = <T extends keyof typeof _embeddedDefaultPerResourceType>(resourceType: T) =>
-      getResource(_embeddedDefaultPerResourceType[resourceType]);
+    export const getDefaultResource = <T extends keyof typeof _embeddedDefaultPerResourceType>(resourceType: T) => {
+      if (!${hasOwnCode("_embeddedDefaultPerResourceType", "resourceType")}) {
+        throw new Error(\`No embedded default for resource type \${JSON.stringify(resourceType)}\`);
+      }
+      return getResource(_embeddedDefaultPerResourceType[resourceType]);
+    };
   `);
 
   await write(runtimeJobsCode);

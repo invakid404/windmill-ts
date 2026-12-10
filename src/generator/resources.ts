@@ -9,14 +9,13 @@ import * as path from "node:path";
 import capitalize from "@stdlib/string-capitalize";
 import camelCase from "@stdlib/string-camelcase";
 
-const resourceToTypeMap = "resourceToType";
 const resourceTypesTypeName = "ResourceTypes";
 // The exported, plain map from every resource path to its resource type's
 // name. Named after `defaultPerResourceType`, its counterpart per path. The
-// path and type name types, and the private tables, derive from it.
+// path and type name types, and the paths per type, derive from it.
 const resourceTypePerPathName = "resourceTypePerPath";
-// The schema of each resource type, by name: with `resourceTypePerPath`, what
-// `resourceToType` is built from
+// The schema of each resource type, by name: `getResource` finds a path's
+// schema through `resourceTypePerPath` and this
 const schemaPerResourceTypeName = "schemaPerResourceType";
 const pathsPerResourceTypeTypeName = "_PathsPerResourceType";
 
@@ -130,7 +129,7 @@ const getEmbeddedResolverCode = (embed: EmbedPreambleOptions) => {
 
   return dedent`
     const _hasEmbeddedResource = (path: string) =>
-      path in ${embeddedResourcesMapName};
+      ${hasOwnCode(embeddedResourcesMapName, "path")};
 
     const _resolveEmbeddedResource = async (
       path: string,
@@ -152,6 +151,15 @@ const hasVarReferences = (obj: unknown): boolean => {
     return Object.values(obj).some(hasVarReferences);
   return false;
 };
+
+/**
+ * Whether `object` has `key` as an own property, in generated code: a
+ * lookup in a plain object must not find what `Object.prototype` holds, so
+ * that a path or type name such as "constructor" or "__proto__" is unknown.
+ * (`Object.hasOwn` would need a newer lib than the generated code does.)
+ */
+export const hasOwnCode = (object: string, key: string) =>
+  `Object.prototype.hasOwnProperty.call(${object}, ${key})`;
 
 const transformerTypesCode = dedent`
   export type Cast<T, U> = T extends U ? T : U;
@@ -176,8 +184,8 @@ const transformerTypesCode = dedent`
 `;
 
 const resourcePathTypesCode = dedent`
-  export type ResourcePath = keyof typeof ${resourceToTypeMap};
-  export type ResourceTypeName = keyof ${resourceTypesTypeName} & string;
+  export type ResourcePath = keyof typeof ${resourceTypePerPathName};
+  export type ResourceTypeName = (typeof ${resourceTypePerPathName})[ResourcePath];
 `;
 
 const getResolverCode = ({
@@ -294,10 +302,10 @@ export const indent = (code: string) =>
 // \`_getResourceAs\`, which holds the resolution logic
 const getResourceCode = (runtimeCore: boolean) => dedent`
   type GetResource = {
-    <Path extends keyof typeof ${resourceToTypeMap}>(
+    <Path extends ResourcePath>(
       path: Path,
       options?: GetResourceOptions,
-    ): GetResourceReturnType<z.infer<(typeof ${resourceToTypeMap})[Path]["schema"]>>;
+    ): GetResourceReturnType<${resourceTypesTypeName}[(typeof ${resourceTypePerPathName})[Path]]>;
     <Type extends keyof ${resourceTypesTypeName}>(
       path: string,
       resourceType: Type,
@@ -314,10 +322,10 @@ const getResourceCode = (runtimeCore: boolean) => dedent`
     const resourceType = typeof resourceTypeOrOptions === "string" ? resourceTypeOrOptions : undefined;
     const options = typeof resourceTypeOrOptions === "object" ? resourceTypeOrOptions : maybeOptions;
 
-    const resource = ${resourceToTypeMap}[path as ResourcePath];
-    if (resource == null) {
+    if (!${hasOwnCode(resourceTypePerPathName, "path")}) {
       throw new Error(\`Unknown resource: \${JSON.stringify(path)}\`);
     }
+    const resource = ${schemaPerResourceTypeName}[${resourceTypePerPathName}[path as ResourcePath]];
 ` + "\n\n" + indent(
   runtimeCore
     ? "return _getResourceAs(path, resource, resourceType, options);"
@@ -330,12 +338,11 @@ const listResourcesCode = dedent`
   >(
     resourceType: T,
   ) => {
-    const path = ${defaultPerResourceTypeMap}[resourceType];
-    if (path == null) {
+    if (!${hasOwnCode(defaultPerResourceTypeMap, "resourceType")}) {
       throw new Error(\`No defaults found for resource type \${resourceType}\`);
     }
 
-    return getResource(path);
+    return getResource(${defaultPerResourceTypeMap}[resourceType]);
   }
 
   export async function* listResourcesWithPaths<Type extends keyof ${resourceTypesTypeName}>(
@@ -375,26 +382,22 @@ const listResourcesCode = dedent`
 `;
 
 const resourcePathHelpersCode = dedent`
-  export const getResourcePathsForType = <Type extends keyof typeof pathsPerResourceType>(
+  export const getResourcePathsForType = <Type extends keyof ${pathsPerResourceTypeTypeName}>(
     resourceType: Type,
-  ): (typeof pathsPerResourceType)[Type] => {
-    const paths = pathsPerResourceType[resourceType];
-    if (paths == null) {
+  ): ${pathsPerResourceTypeTypeName}[Type] => {
+    const pathsPerType = pathsPerResourceType();
+    if (!${hasOwnCode("pathsPerType", "resourceType")}) {
       throw new Error(\`Unknown resource type: \${JSON.stringify(resourceType)}\`);
     }
-    return paths;
+    return pathsPerType[resourceType];
   }
 
-  export const isResourcePathOfType = <Type extends keyof typeof pathsPerResourceType>(
+  export const isResourcePathOfType = <Type extends keyof ${pathsPerResourceTypeTypeName}>(
     path: string,
     resourceType: Type,
-  ): path is (typeof pathsPerResourceType)[Type][number] => {
-    const paths = pathsPerResourceType[resourceType];
-    if (paths == null) {
-      return false;
-    }
-    return (paths as readonly string[]).includes(path);
-  }
+  ): path is ${pathsPerResourceTypeTypeName}[Type][number] =>
+    ${hasOwnCode(resourceTypePerPathName, "path")} &&
+    (${resourceTypePerPathName} as Record<string, string>)[path] === resourceType;
 `;
 
 const getRuntimeCode = (options: ResourcePreambleOptions) =>
@@ -555,10 +558,11 @@ const writeResourceTypePerPath = async () => {
 };
 
 /**
- * Writes `pathsPerResourceType`, which `getResourcePathsForType` and
- * `isResourcePathOfType` read: built from `resourceTypePerPath` on first use.
- * Its type is spelled out, as a type can't recover the order of the paths from
- * the map, and `getResourcePathsForType` returns them as tuples.
+ * Writes `pathsPerResourceType()`, which `getResourcePathsForType` reads: the
+ * paths of each type, built from `resourceTypePerPath` on first use, in an
+ * object with no prototype. Its type is spelled out, as a type can't recover
+ * the order of the paths from the map, and `getResourcePathsForType` returns
+ * them as tuples.
  */
 const writePathsPerResourceType = async () => {
   const { write } = getContext()!;
@@ -582,14 +586,19 @@ const writePathsPerResourceType = async () => {
   await write(`};`);
 
   await write(dedent`
-    const pathsPerResourceType = lazyObject((): ${pathsPerResourceTypeTypeName} => {
-      const pathsPerType: Record<string, string[]> = {};
-      for (const path of Object.keys(${resourceTypePerPathName})) {
-        const resourceType = (${resourceTypePerPathName} as Record<string, string>)[path]!;
-        (pathsPerType[resourceType] ??= []).push(path);
+    let _pathsPerResourceType: ${pathsPerResourceTypeTypeName} | undefined;
+
+    const pathsPerResourceType = (): ${pathsPerResourceTypeTypeName} => {
+      if (_pathsPerResourceType == null) {
+        const pathsPerType: Record<string, string[]> = Object.create(null);
+        for (const path of Object.keys(${resourceTypePerPathName})) {
+          const resourceType = (${resourceTypePerPathName} as Record<string, string>)[path]!;
+          (pathsPerType[resourceType] ??= []).push(path);
+        }
+        _pathsPerResourceType = pathsPerType as unknown as ${pathsPerResourceTypeTypeName};
       }
-      return pathsPerType as unknown as ${pathsPerResourceTypeTypeName};
-    });
+      return _pathsPerResourceType;
+    };
   `);
 };
 
@@ -781,7 +790,8 @@ export const generateResources = async (observer: Observer) => {
     }
   }
 
-  // NOTE: holds the (lazy) schemas, without evaluating them
+  // NOTE: holds the (lazy) schemas, without evaluating them. `getResource`
+  //       only looks up the types `resourceTypePerPath` names
   await write(`const ${schemaPerResourceTypeName} = {`);
   for (const resourceTypeName of resourcesByType.keys()) {
     await write(
@@ -790,27 +800,16 @@ export const generateResources = async (observer: Observer) => {
   }
   await write(`} as const;`);
 
-  // NOTE: `ResourcePath` is `resourceToType`'s keys, and `ResourceTypeName`
-  //       `ResourceTypes`'s: both are derived from `resourceTypePerPath`
-  const map = `typeof ${resourceTypePerPathName}`;
-  await write(dedent`
-    const ${resourceToTypeMap} = lazyObject((): {
-      readonly [Path in keyof ${map}]: (typeof ${schemaPerResourceTypeName})[(${map})[Path]];
-    } => {
-      const schemaPerPath: Record<string, unknown> = {};
-      for (const path of Object.keys(${resourceTypePerPathName})) {
-        const resourceType = (${resourceTypePerPathName} as Record<string, string>)[path]!;
-        schemaPerPath[path] = (${schemaPerResourceTypeName} as Record<string, unknown>)[resourceType];
-      }
-      return schemaPerPath as any;
-    });
-
-    export type ${resourceTypesTypeName} = {
-      [Type in (${map})[keyof ${map}]]: z.infer<(typeof ${schemaPerResourceTypeName})[Type]["schema"]>;
-    };
-  `);
+  await write(`export type ${resourceTypesTypeName} = {`);
 
   const resourceTypeNames = [...resourcesByType.keys()].toSorted();
+  for (const resourceTypeName of resourceTypeNames) {
+    const typeSchemaName = resourceTypeSchemaName(resourceTypeName);
+    await write(
+      `${JSON.stringify(resourceTypeName)}: z.infer<(typeof ${typeSchemaName})["schema"]>,`,
+    );
+  }
+  await write("}");
 
   await write(`export const ${defaultPerResourceTypeMap} = {`);
   for (const [
